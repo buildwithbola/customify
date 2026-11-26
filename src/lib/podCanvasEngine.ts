@@ -152,11 +152,15 @@ function resolveZoneHex(
       return { rgb: pHex, strength: 0.92 };
 
     case "atelier-structured-cap": {
-      const capSeamY = 0.565 + 0.14 * Math.pow(Math.max(0, 0.44 - xNorm) / 0.34, 1.5);
-      if (yNorm >= capSeamY) {
-        return { rgb: sHex, strength: 0.92 };
+      // Exact measured curved brow stitch seam from (0.238, 0.580) -> (0.772, 0.648); back panel x > 0.772 stays crown
+      if (xNorm <= 0.772) {
+        const t = Math.max(0, Math.min(1, (xNorm - 0.238) / (0.772 - 0.238)));
+        const brimSeamY = 0.58 + 0.068 * Math.sin(t * (Math.PI / 2));
+        if (yNorm >= brimSeamY) {
+          return { rgb: sHex, strength: 0.93 };
+        }
       }
-      return { rgb: pHex, strength: 0.92 };
+      return { rgb: pHex, strength: 0.93 };
     }
 
     case "carryall-canvas-tote":
