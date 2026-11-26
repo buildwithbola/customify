@@ -1,0 +1,1422 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import {
+  AlertTriangle,
+  BookmarkCheck,
+  Check,
+  Download,
+  HelpCircle,
+  ImagePlus,
+  Layers,
+  Palette,
+  Redo2,
+  Share2,
+  ShoppingBag,
+  Sparkles,
+  Type,
+  Undo2,
+  Users,
+  Volume2,
+  VolumeX,
+  Wand2,
+} from "lucide-react";
+import {
+  CUSTOM_PRODUCTS,
+  CustomProduct,
+  FontChoiceId,
+  getProductById,
+  ProductId,
+  SAMPLE_EMBLEMS,
+  TEXT_FONTS,
+  ZoneId,
+} from "@/data/catalog";
+import {
+  calculatePrice,
+  CustomDesignState,
+  formatMoney,
+  parseBatchNames,
+} from "@/lib/pricingEngine";
+import {
+  checkContrastSafety,
+  computePrintDpi,
+  processReferenceImage,
+} from "@/lib/imageProcessor";
+import {
+  createDefaultState,
+  decodeDesignFromParams,
+  encodeDesignToQuery,
+} from "@/lib/urlState";
+import { deleteDraft, listDrafts, saveDraft, SavedDraft } from "@/lib/draftsDb";
+import {
+  downloadProductionProofPng,
+  generateProofId,
+  renderSvgElementToPngDataUrl,
+} from "@/lib/proofGenerator";
+import {
+  isSoundEnabled,
+  playPressStamp,
+  playSwatchTick,
+  setSoundEnabled,
+} from "@/lib/studioSound";
+import { useBag } from "@/components/BagProvider";
+import { ProductPreviewStage } from "./ProductPreviewStage";
+import { STUDIO_TOUR_STEPS, StudioGuidedTour } from "./StudioGuidedTour";
+import { DraftsCompareModal } from "./DraftsCompareModal";
+
+type InspectorTab = "material" | "colours" | "text" | "artwork" | "summary";
+
+export function CustomizationStudio() {
+  const searchParams = useSearchParams();
+  const { addToBag } = useBag();
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const initialState = useMemo(() => {
+    return decodeDesignFromParams(new URLSearchParams(searchParams.toString()));
+  }, [searchParams]);
+
+  const [design, setDesign] = useState<CustomDesignState>(initialState);
+  const [history, setHistory] = useState<CustomDesignState[]>([]);
+  const [future, setFuture] = useState<CustomDesignState[]>([]);
+  const [activeTab, setActiveTab] = useState<InspectorTab>("material");
+  const [activeZone, setActiveZone] = useState<ZoneId>("primary");
+  const [presetIdx, setPresetIdx] = useState(0);
+  const [batchPreviewIdx, setBatchPreviewIdx] = useState(0);
+
+  const [tourOpen, setTourOpen] = useState(false);
+  const [tourStep, setTourStep] = useState(0);
+  const [draftsOpen, setDraftsOpen] = useState(false);
+  const [drafts, setDrafts] = useState<SavedDraft[]>([]);
+  const [soundOn, setSoundOn] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [processingImg, setProcessingImg] = useState(false);
+
+  const product: CustomProduct = useMemo(
+    () => getProductById(design.productId),
+    [design.productId]
+  );
+
+  useEffect(() => {
+    setSoundOn(isSoundEnabled());
+    listDrafts().then(setDrafts);
+  }, []);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg((cur) => (cur === msg ? null : cur)), 2400);
+  }, []);
+
+  const commitState = useCallback(
+    (updater: (prev: CustomDesignState) => CustomDesignState, recordHistory = true) => {
+      setDesign((prev) => {
+        const next = updater(prev);
+        if (recordHistory) {
+          setHistory((h) => [...h.slice(-24), prev]);
+          setFuture([]);
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleUndo = () => {
+    if (history.length === 0) return;
+    const previous = history[history.length - 1];
+    setHistory((h) => h.slice(0, -1));
+    setFuture((f) => [design, ...f]);
+    setDesign(previous);
+    playSwatchTick();
+  };
+
+  const handleRedo = () => {
+    if (future.length === 0) return;
+    const next = future[0];
+    setFuture((f) => f.slice(1));
+    setHistory((h) => [...h, design]);
+    setDesign(next);
+    playSwatchTick();
+  };
+
+  const handleSelectProduct = (pid: ProductId) => {
+    const target = getProductById(pid);
+    commitState(() => createDefaultState(target));
+    setPresetIdx(0);
+    setActiveZone("primary");
+    playPressStamp();
+  };
+
+  const handleSurpriseMe = () => {
+    const nextIdx = (presetIdx + 1) % product.presets.length;
+    const p = product.presets[nextIdx];
+    setPresetIdx(nextIdx);
+    commitState((prev) => ({
+      ...prev,
+      materialId: p.materialId,
+      zones: { ...p.zones },
+      text: p.text,
+      textLine2: p.textLine2 ?? "",
+      fontId: p.fontId,
+      techniqueId: p.techniqueId,
+      inkHex: p.inkHex,
+    }));
+    playPressStamp();
+    showToast(`Applied "${p.name}" preset`);
+  };
+
+  // Reprocess reference artwork when BG removal, stencil mode, or ink/technique changes
+  const activeTechnique =
+    product.techniques.find((t) => t.id === design.techniqueId) ?? product.techniques[0];
+  const effectiveArtworkInk = activeTechnique.fixedInkHex ?? design.inkHex;
+
+  const reprocessArtwork = useCallback(
+    async (
+      rawUrl: string,
+      removeWhiteBg: boolean,
+      stencilMode: boolean,
+      inkHex: string
+    ) => {
+      setProcessingImg(true);
+      const res = await processReferenceImage(rawUrl, {
+        removeWhiteBg,
+        stencilMode,
+        inkHex,
+      });
+      setProcessingImg(false);
+      return res;
+    },
+    []
+  );
+
+  const handleArtworkSelected = async (
+    rawUrl: string,
+    fileName: string
+  ) => {
+    const processed = await reprocessArtwork(
+      rawUrl,
+      design.artworkRemoveBg,
+      design.artworkStencil,
+      effectiveArtworkInk
+    );
+    commitState((prev) => ({
+      ...prev,
+      artworkRawDataUrl: rawUrl,
+      artworkDataUrl: processed.dataUrl,
+      artworkName: fileName,
+      artworkNaturalW: processed.width,
+      artworkNaturalH: processed.height,
+      techniqueId:
+        prev.techniqueId === "none" && product.techniques[1]
+          ? product.techniques[1].id
+          : prev.techniqueId,
+    }));
+    playPressStamp();
+    showToast(`Loaded "${fileName}"`);
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        handleArtworkSelected(reader.result, file.name);
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = "";
+  };
+
+  const toggleRemoveBg = async () => {
+    const nextFlag = !design.artworkRemoveBg;
+    if (design.artworkRawDataUrl) {
+      const res = await reprocessArtwork(
+        design.artworkRawDataUrl,
+        nextFlag,
+        design.artworkStencil,
+        effectiveArtworkInk
+      );
+      commitState((prev) => ({
+        ...prev,
+        artworkRemoveBg: nextFlag,
+        artworkDataUrl: res.dataUrl,
+      }));
+    } else {
+      commitState((prev) => ({ ...prev, artworkRemoveBg: nextFlag }));
+    }
+    playSwatchTick();
+  };
+
+  const toggleStencilMode = async () => {
+    const nextFlag = !design.artworkStencil;
+    if (design.artworkRawDataUrl) {
+      const res = await reprocessArtwork(
+        design.artworkRawDataUrl,
+        design.artworkRemoveBg,
+        nextFlag,
+        effectiveArtworkInk
+      );
+      commitState((prev) => ({
+        ...prev,
+        artworkStencil: nextFlag,
+        artworkDataUrl: res.dataUrl,
+      }));
+    } else {
+      commitState((prev) => ({ ...prev, artworkStencil: nextFlag }));
+    }
+    playSwatchTick();
+  };
+
+  // Batch preview state override when user steps through Team Roster names
+  const batchNames = useMemo(
+    () => (design.batchEnabled ? parseBatchNames(design.batchNamesRaw) : []),
+    [design.batchEnabled, design.batchNamesRaw]
+  );
+
+  const stageDesign: CustomDesignState = useMemo(() => {
+    if (design.batchEnabled && batchNames.length > 0) {
+      const safeIdx = batchPreviewIdx % batchNames.length;
+      return {
+        ...design,
+        text: batchNames[safeIdx],
+      };
+    }
+    return design;
+  }, [design, batchNames, batchPreviewIdx]);
+
+  const price = useMemo(
+    () => calculatePrice(product, design),
+    [product, design]
+  );
+
+  const primarySwatch =
+    product.zones[0].swatches.find((s) => s.id === design.zones.primary) ??
+    product.zones[0].swatches[0];
+
+  const contrastCheck = checkContrastSafety(
+    primarySwatch.hex,
+    effectiveArtworkInk,
+    design.techniqueId
+  );
+
+  const dpiReport = computePrintDpi(
+    design.artworkNaturalW,
+    design.artworkNaturalH,
+    product.printZoneMm.width,
+    design.artworkScale
+  );
+
+  const handleShareLink = async () => {
+    const qs = encodeDesignToQuery(design);
+    const shareUrl = `${window.location.origin}/studio?${qs}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      showToast("Shareable studio link copied!");
+    } catch {
+      window.history.replaceState(null, "", `?${qs}`);
+      showToast("URL updated with your configuration!");
+    }
+    playSwatchTick();
+  };
+
+  const handleSaveDraft = async () => {
+    const thumb = await renderSvgElementToPngDataUrl(svgRef.current, 280, 280);
+    const mat =
+      product.materials.find((m) => m.id === design.materialId) ?? product.materials[0];
+    const draft: SavedDraft = {
+      id: `draft-${Date.now()}`,
+      title: `${product.name.split(" ")[0]} · ${primarySwatch.name}`,
+      updatedAt: Date.now(),
+      unitPriceCents: price.unitPriceCents,
+      previewThumbDataUrl: thumb ?? undefined,
+      state: { ...design },
+    };
+    await saveDraft(draft);
+    const updated = await listDrafts();
+    setDrafts(updated);
+    playPressStamp();
+    showToast(`Saved "${draft.title}" (${mat.name})`);
+  };
+
+  const handleDownloadProof = async () => {
+    const id = await downloadProductionProofPng({
+      product,
+      state: stageDesign,
+      price,
+      svgEl: svgRef.current,
+      dpiLabel: dpiReport.label,
+    });
+    playPressStamp();
+    showToast(`Exported Production Proof ${id}.png`);
+  };
+
+  const handleAddToBag = async () => {
+    const thumb = await renderSvgElementToPngDataUrl(svgRef.current, 260, 260);
+    const mat =
+      product.materials.find((m) => m.id === design.materialId) ?? product.materials[0];
+    const zoneSummary = product.zones
+      .map((z) => {
+        const sw = z.swatches.find((s) => s.id === design.zones[z.id]) ?? z.swatches[0];
+        return `${z.label}: ${sw.name}`;
+      })
+      .join(" · ");
+
+    addToBag({
+      id: `bag-${Date.now()}`,
+      proofId: generateProofId(),
+      productId: product.id,
+      productName: product.name,
+      materialName: mat.name,
+      zoneSummary,
+      techniqueName: activeTechnique.name,
+      previewThumbDataUrl: thumb,
+      state: { ...design },
+      price,
+      addedAt: Date.now(),
+    });
+    playPressStamp();
+  };
+
+  const openTourAt = (stepIdx: number) => {
+    const clamped = Math.max(0, Math.min(STUDIO_TOUR_STEPS.length - 1, stepIdx));
+    setTourStep(clamped);
+    setActiveTab(STUDIO_TOUR_STEPS[clamped].tab);
+    setTourOpen(true);
+  };
+
+  const toggleSound = () => {
+    const next = !soundOn;
+    setSoundEnabled(next);
+    setSoundOn(next);
+    if (next) playSwatchTick();
+  };
+
+  const tabConfig: Array<{
+    id: InspectorTab;
+    label: string;
+    icon: React.ReactNode;
+  }> = [
+    { id: "material", label: "Material", icon: <Layers className="w-3.5 h-3.5" /> },
+    { id: "colours", label: "Colours", icon: <Palette className="w-3.5 h-3.5" /> },
+    { id: "text", label: "Text", icon: <Type className="w-3.5 h-3.5" /> },
+    { id: "artwork", label: "Artwork", icon: <ImagePlus className="w-3.5 h-3.5" /> },
+    { id: "summary", label: "Price & Bag", icon: <ShoppingBag className="w-3.5 h-3.5" /> },
+  ];
+
+  return (
+    <div className="mx-auto max-w-[1280px] px-3 sm:px-6 py-5 sm:py-8 space-y-5">
+      {/* Studio Action Bar */}
+      <div className="cf-card rounded-2xl p-3 sm:p-3.5 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
+        {/* Product Switcher Pills */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {CUSTOM_PRODUCTS.map((item) => {
+            const active = item.id === product.id;
+            const shortLabel =
+              item.id === "hydra-bottle"
+                ? "Bottle"
+                : item.id === "atelier-leather-pouch"
+                ? "Leather Pouch"
+                : item.id === "studio-heavyweight-hoodie"
+                ? "480gsm Hoodie"
+                : item.id === "atelier-structured-cap"
+                ? "Structured Cap"
+                : "Canvas Tote";
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleSelectProduct(item.id)}
+                className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors border ${
+                  active
+                    ? "bg-[var(--cf-ink)] text-[var(--cf-bg)] border-[var(--cf-ink)]"
+                    : "bg-[var(--cf-subtle)] text-[var(--cf-muted)] border-transparent hover:text-[var(--cf-ink)]"
+                }`}
+              >
+                {item.category === "Fashion" && (
+                  <span className="inline-block w-1.5 h-1.5 rounded-full bg-[var(--cf-amber)] mr-1.5 align-middle" />
+                )}
+                {shortLabel}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Studio Utilities */}
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={history.length === 0}
+            aria-label="Undo"
+            className="h-9 px-2.5 rounded-xl border border-[var(--cf-border)] bg-[var(--cf-surface)] text-xs font-medium text-[var(--cf-ink)] disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={handleRedo}
+            disabled={future.length === 0}
+            aria-label="Redo"
+            className="h-9 px-2.5 rounded-xl border border-[var(--cf-border)] bg-[var(--cf-surface)] text-xs font-medium text-[var(--cf-ink)] disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSurpriseMe}
+            className="h-9 px-3 rounded-xl border border-[var(--cf-border)] bg-[var(--cf-surface)] hover:border-[var(--cf-amber)] text-xs font-semibold text-[var(--cf-ink)] inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Wand2 className="w-3.5 h-3.5 text-[var(--cf-amber)]" />
+            <span>Surprise Me</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openTourAt(0)}
+            className="h-9 px-3 rounded-xl bg-[var(--cf-amber)] text-[#111827] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer cf-btn-tactile"
+          >
+            <HelpCircle className="w-3.5 h-3.5" />
+            <span>How to Use</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              listDrafts().then(setDrafts);
+              setDraftsOpen(true);
+            }}
+            className="h-9 px-3 rounded-xl border border-[var(--cf-border)] bg-[var(--cf-surface)] hover:border-[var(--cf-cobalt)] text-xs font-semibold text-[var(--cf-ink)] inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <BookmarkCheck className="w-3.5 h-3.5 text-[var(--cf-cobalt)]" />
+            <span>Drafts ({drafts.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleShareLink}
+            aria-label="Share configuration link"
+            className="h-9 px-2.5 rounded-xl border border-[var(--cf-border)] bg-[var(--cf-surface)] hover:border-[var(--cf-cobalt)] text-xs font-medium text-[var(--cf-ink)] inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Share2 className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Share</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDownloadProof}
+            className="h-9 px-2.5 rounded-xl border border-[var(--cf-border)] bg-[var(--cf-surface)] hover:border-[var(--cf-cobalt)] text-xs font-medium text-[var(--cf-ink)] inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 text-[var(--cf-cobalt)]" />
+            <span className="hidden sm:inline">Proof PNG</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleSound}
+            aria-label={soundOn ? "Mute studio tactile audio" : "Enable studio tactile audio"}
+            className="h-9 w-9 rounded-xl border border-[var(--cf-border)] bg-[var(--cf-surface)] text-[var(--cf-muted)] hover:text-[var(--cf-ink)] inline-flex items-center justify-center cursor-pointer"
+          >
+            {soundOn ? <Volume2 className="w-3.5 h-3.5 text-[var(--cf-cobalt)]" /> : <VolumeX className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+      </div>
+
+      {toastMsg && (
+        <div className="rounded-xl bg-[#111827] dark:bg-[var(--cf-cobalt)] text-white px-4 py-2.5 text-xs font-medium flex items-center justify-between shadow-md">
+          <span className="inline-flex items-center gap-2">
+            <Check className="w-4 h-4 text-[var(--cf-amber)] dark:text-white" />
+            {toastMsg}
+          </span>
+        </div>
+      )}
+
+      {/* Main 12-Column Workbench */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Left: Live Product Preview Stage */}
+        <div className="lg:col-span-7 min-w-0 max-w-full lg:sticky lg:top-[82px] space-y-3">
+          <ProductPreviewStage
+            product={product}
+            state={stageDesign}
+            svgRef={svgRef}
+            onUpdatePosition={(target, xPct, yPct) => {
+              commitState(
+                (prev) =>
+                  target === "text"
+                    ? { ...prev, textX: xPct, textY: yPct }
+                    : { ...prev, artworkX: xPct, artworkY: yPct },
+                false
+              );
+            }}
+          />
+
+          {/* Team Batch Live Name Switcher Banner (shown when batch mode active) */}
+          {design.batchEnabled && batchNames.length > 0 && (
+            <div className="cf-card rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2 border-[var(--cf-cobalt)]">
+              <div className="flex items-center gap-2 text-xs">
+                <Users className="w-4 h-4 text-[var(--cf-cobalt)]" />
+                <span className="font-semibold text-[var(--cf-ink)]">
+                  Previewing roster item {(batchPreviewIdx % batchNames.length) + 1} of {batchNames.length}:
+                </span>
+                <span className="font-mono font-bold text-[var(--cf-cobalt)]">
+                  {batchNames[batchPreviewIdx % batchNames.length]}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {batchNames.slice(0, 5).map((name, idx) => (
+                  <button
+                    key={`${name}-${idx}`}
+                    type="button"
+                    onClick={() => setBatchPreviewIdx(idx)}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-medium cursor-pointer border ${
+                      batchPreviewIdx % batchNames.length === idx
+                        ? "bg-[var(--cf-cobalt)] text-white border-[var(--cf-cobalt)]"
+                        : "bg-[var(--cf-subtle)] text-[var(--cf-muted)] border-[var(--cf-border)]"
+                    }`}
+                  >
+                    {name.slice(0, 10)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Right: 5-Tab Control Rail + Sticky Price Ledger */}
+        <div className="lg:col-span-5 min-w-0 max-w-full space-y-4">
+          <div className="cf-card rounded-3xl p-4 sm:p-5 space-y-5">
+            {/* Product Header */}
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-[var(--cf-cobalt)] font-semibold">
+                  {product.category} · {product.skuPrefix}
+                </span>
+                <h1
+                  className="text-xl sm:text-2xl font-bold tracking-[-0.025em] text-[var(--cf-ink)] mt-0.5"
+                  style={{ fontFamily: "var(--font-display)" }}
+                >
+                  {product.name}
+                </h1>
+              </div>
+              <div className="text-right shrink-0">
+                <p className="text-[11px] font-mono text-[var(--cf-muted)]">LIVE UNIT</p>
+                <p className="cf-tabular text-xl font-bold text-[var(--cf-cobalt)]">
+                  {formatMoney(price.unitPriceCents)}
+                </p>
+              </div>
+            </div>
+
+            {/* 5-Tab Selector */}
+            <div className="grid grid-cols-5 gap-1 p-1 rounded-2xl bg-[var(--cf-subtle)] border border-[var(--cf-border)]">
+              {tabConfig.map((tab) => {
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(tab.id);
+                      playSwatchTick();
+                    }}
+                    className={`py-2 px-1 rounded-xl flex flex-col sm:flex-row items-center justify-center gap-1 text-[11px] sm:text-xs font-semibold cursor-pointer transition-all ${
+                      active
+                        ? "bg-[var(--cf-surface)] text-[var(--cf-ink)] shadow-xs"
+                        : "text-[var(--cf-muted)] hover:text-[var(--cf-ink)]"
+                    }`}
+                  >
+                    <span className={active ? "text-[var(--cf-cobalt)]" : ""}>{tab.icon}</span>
+                    <span className="truncate max-w-full">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* TAB 1: MATERIAL */}
+            {activeTab === "material" && (
+              <div className="space-y-3">
+                <p className="text-xs font-medium text-[var(--cf-muted)]">
+                  Choose your physical base substrate. Surface grain and structural shading update live.
+                </p>
+                <div className="space-y-2.5">
+                  {product.materials.map((mat) => {
+                    const selected = mat.id === design.materialId;
+                    return (
+                      <button
+                        key={mat.id}
+                        type="button"
+                        onClick={() => {
+                          commitState((prev) => ({ ...prev, materialId: mat.id }));
+                          playSwatchTick();
+                        }}
+                        className={`w-full text-left p-3.5 rounded-2xl border flex items-center justify-between gap-3 cursor-pointer transition-all ${
+                          selected
+                            ? "border-[var(--cf-cobalt)] bg-[var(--cf-cobalt-soft)]/45 ring-1 ring-[var(--cf-cobalt)]"
+                            : "border-[var(--cf-border)] bg-[var(--cf-bg)] hover:border-[var(--cf-border-strong)]"
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span
+                            className="w-9 h-9 rounded-xl border border-black/15 shrink-0"
+                            style={{ backgroundColor: mat.swatchHex }}
+                          />
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-[var(--cf-ink)] truncate">
+                              {mat.name}
+                            </p>
+                            <p className="text-xs text-[var(--cf-muted)] truncate">
+                              {mat.subtitle}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="cf-tabular text-xs font-mono font-semibold px-2.5 py-1 rounded-full bg-[var(--cf-surface)] border border-[var(--cf-border)] text-[var(--cf-ink)] shrink-0">
+                          {mat.deltaCents === 0 ? "Included" : `+${formatMoney(mat.deltaCents)}`}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 2: MULTI-ZONE COLOURS */}
+            {activeTab === "colours" && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap gap-1.5">
+                  {product.zones.map((zone) => {
+                    const active = activeZone === zone.id;
+                    const chosen =
+                      zone.swatches.find((s) => s.id === design.zones[zone.id]) ??
+                      zone.swatches[0];
+                    return (
+                      <button
+                        key={zone.id}
+                        type="button"
+                        onClick={() => setActiveZone(zone.id)}
+                        className={`px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors ${
+                          active
+                            ? "border-[var(--cf-cobalt)] bg-[var(--cf-cobalt-soft)] text-[var(--cf-cobalt)]"
+                            : "border-[var(--cf-border)] bg-[var(--cf-bg)] text-[var(--cf-muted)]"
+                        }`}
+                      >
+                        <span
+                          className="w-3 h-3 rounded-full border border-black/20"
+                          style={{ backgroundColor: chosen.hex }}
+                        />
+                        {zone.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {product.zones
+                  .filter((z) => z.id === activeZone)
+                  .map((zone) => (
+                    <div key={zone.id} className="space-y-3">
+                      <p className="text-xs text-[var(--cf-muted)]">{zone.description}</p>
+                      <div className="grid grid-cols-2 gap-2">
+                        {zone.swatches.map((sw) => {
+                          const selected = design.zones[zone.id] === sw.id;
+                          return (
+                            <button
+                              key={sw.id}
+                              type="button"
+                              onClick={() => {
+                                commitState((prev) => ({
+                                  ...prev,
+                                  zones: { ...prev.zones, [zone.id]: sw.id },
+                                }));
+                                playSwatchTick();
+                              }}
+                              className={`p-2.5 rounded-xl border flex items-center gap-2.5 text-left cursor-pointer transition-all ${
+                                selected
+                                  ? "border-[var(--cf-cobalt)] bg-[var(--cf-cobalt-soft)]/40 ring-1 ring-[var(--cf-cobalt)]"
+                                  : "border-[var(--cf-border)] bg-[var(--cf-bg)] hover:border-[var(--cf-border-strong)]"
+                              }`}
+                            >
+                              <span
+                                className="w-6 h-6 rounded-lg border border-black/15 shrink-0"
+                                style={{ backgroundColor: sw.hex }}
+                              />
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-[var(--cf-ink)] truncate">
+                                  {sw.name}
+                                </p>
+                                {sw.finishTag && (
+                                  <p className="text-[10px] font-mono text-[var(--cf-amber)] font-semibold">
+                                    {sw.finishTag}
+                                  </p>
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+
+                {/* 1-Click Designer Palettes */}
+                <div className="pt-2 border-t border-[var(--cf-border)] space-y-2">
+                  <p className="text-[11px] font-mono uppercase tracking-wider text-[var(--cf-muted)]">
+                    Designer Colorway Harmonies
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {product.presets.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          commitState((prev) => ({
+                            ...prev,
+                            zones: { ...p.zones },
+                          }));
+                          playSwatchTick();
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg border border-[var(--cf-border)] bg-[var(--cf-bg)] hover:border-[var(--cf-cobalt)] text-xs font-medium text-[var(--cf-ink)] inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Sparkles className="w-3 h-3 text-[var(--cf-amber)]" />
+                        {p.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 3: CUSTOM TEXT & TECHNIQUE */}
+            {activeTab === "text" && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-mono uppercase text-[var(--cf-muted)] mb-1">
+                      Primary Name / Monogram
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={22}
+                      value={design.text}
+                      onChange={(e) =>
+                        commitState((prev) => ({ ...prev, text: e.target.value }))
+                      }
+                      placeholder="e.g. M.A. or STUDIO"
+                      className="w-full h-10 px-3 rounded-xl border border-[var(--cf-border)] bg-[var(--cf-bg)] text-sm text-[var(--cf-ink)] focus:outline-none focus:border-[var(--cf-cobalt)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-mono uppercase text-[var(--cf-muted)] mb-1">
+                      Line 2 (+$4 Optional)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={22}
+                      value={design.textLine2}
+                      onChange={(e) =>
+                        commitState((prev) => ({ ...prev, textLine2: e.target.value }))
+                      }
+                      placeholder="e.g. EST. 2026"
+                      className="w-full h-10 px-3 rounded-xl border border-[var(--cf-border)] bg-[var(--cf-bg)] text-sm text-[var(--cf-ink)] focus:outline-none focus:border-[var(--cf-cobalt)]"
+                    />
+                  </div>
+                </div>
+
+                {/* Font Pairing */}
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-mono uppercase text-[var(--cf-muted)]">
+                    Typography
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {TEXT_FONTS.map((f) => {
+                      const active = design.fontId === f.id;
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => {
+                            commitState((prev) => ({
+                              ...prev,
+                              fontId: f.id as FontChoiceId,
+                            }));
+                            playSwatchTick();
+                          }}
+                          className={`p-2.5 rounded-xl border text-left cursor-pointer transition-all ${
+                            active
+                              ? "border-[var(--cf-cobalt)] bg-[var(--cf-cobalt-soft)]/45"
+                              : "border-[var(--cf-border)] bg-[var(--cf-bg)]"
+                          }`}
+                        >
+                          <p
+                            className="text-sm font-bold text-[var(--cf-ink)]"
+                            style={{ fontFamily: f.cssFamily }}
+                          >
+                            {f.sample}
+                          </p>
+                          <p className="text-[11px] text-[var(--cf-muted)]">{f.name}</p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Technique Selector */}
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-mono uppercase text-[var(--cf-muted)]">
+                    Application Technique
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {product.techniques.map((t) => {
+                      const active = design.techniqueId === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            commitState((prev) => ({
+                              ...prev,
+                              techniqueId: t.id,
+                              inkHex: t.fixedInkHex ?? prev.inkHex,
+                            }));
+                            playPressStamp();
+                          }}
+                          className={`p-2.5 rounded-xl border text-left cursor-pointer transition-all ${
+                            active
+                              ? "border-[var(--cf-cobalt)] bg-[var(--cf-cobalt-soft)]/45"
+                              : "border-[var(--cf-border)] bg-[var(--cf-bg)]"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-xs font-semibold text-[var(--cf-ink)]">
+                              {t.name}
+                            </span>
+                            <span className="cf-tabular text-[11px] font-mono text-[var(--cf-cobalt)] font-semibold">
+                              {t.deltaCents === 0 ? "$0" : `+${formatMoney(t.deltaCents)}`}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[var(--cf-muted)] mt-0.5">
+                            {t.shortNote}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Ink / Thread Swatches + Size / Angle Sliders */}
+                {!activeTechnique.fixedInkHex && activeTechnique.id !== "none" && (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-mono uppercase text-[var(--cf-muted)]">
+                      Thread / Ink Colour
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {product.textInkPalette.map((ink) => (
+                        <button
+                          key={ink.id}
+                          type="button"
+                          onClick={() => {
+                            commitState((prev) => ({ ...prev, inkHex: ink.hex }));
+                            playSwatchTick();
+                          }}
+                          className={`px-2.5 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                            design.inkHex === ink.hex
+                              ? "border-[var(--cf-cobalt)] bg-[var(--cf-cobalt-soft)] text-[var(--cf-ink)]"
+                              : "border-[var(--cf-border)] bg-[var(--cf-bg)] text-[var(--cf-muted)]"
+                          }`}
+                        >
+                          <span
+                            className="w-3.5 h-3.5 rounded-full border border-black/20"
+                            style={{ backgroundColor: ink.hex }}
+                          />
+                          {ink.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {contrastCheck.lowContrast && (
+                  <div className="rounded-xl bg-[var(--cf-amber-soft)] border border-[var(--cf-amber)]/50 px-3 py-2 text-xs text-[var(--cf-ink)] flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-[var(--cf-amber)] shrink-0 mt-0.5" />
+                    <span>
+                      Low contrast ({contrastCheck.ratio}:1) between text colour and {primarySwatch.name}. Pick a brighter ink or switch to Foil/Laser for crisp legibility.
+                    </span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-3 pt-1">
+                  <label className="text-xs text-[var(--cf-muted)] space-y-1">
+                    <span className="flex justify-between font-mono text-[11px]">
+                      <span>SIZE</span>
+                      <span>{design.textSize}px</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={14}
+                      max={40}
+                      value={design.textSize}
+                      onChange={(e) =>
+                        commitState(
+                          (prev) => ({ ...prev, textSize: Number(e.target.value) }),
+                          false
+                        )
+                      }
+                      className="w-full accent-[var(--cf-cobalt)]"
+                    />
+                  </label>
+                  <label className="text-xs text-[var(--cf-muted)] space-y-1">
+                    <span className="flex justify-between font-mono text-[11px]">
+                      <span>ROTATION</span>
+                      <span>{design.textRotation}°</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={-25}
+                      max={25}
+                      value={design.textRotation}
+                      onChange={(e) =>
+                        commitState(
+                          (prev) => ({
+                            ...prev,
+                            textRotation: Number(e.target.value),
+                          }),
+                          false
+                        )
+                      }
+                      className="w-full accent-[var(--cf-cobalt)]"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 4: REFERENCE IMAGE UPLOAD & FLIGHT-CHECK */}
+            {activeTab === "artwork" && (
+              <div className="space-y-4">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                  onChange={handleFileChange}
+                  className="hidden"
+                />
+
+                <div
+                  onClick={() => fileInputRef.current?.click()}
+                  className="rounded-2xl border-2 border-dashed border-[var(--cf-border-strong)] hover:border-[var(--cf-cobalt)] bg-[var(--cf-bg)] p-4 text-center space-y-2 cursor-pointer transition-colors"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-[var(--cf-cobalt-soft)] text-[var(--cf-cobalt)] mx-auto flex items-center justify-center">
+                    <ImagePlus className="w-5 h-5" />
+                  </div>
+                  <p className="text-xs sm:text-sm font-semibold text-[var(--cf-ink)]">
+                    {design.artworkName
+                      ? `Loaded: ${design.artworkName}`
+                      : "Upload Logo, Sketch, or Reference Image"}
+                  </p>
+                  <p className="text-[11px] text-[var(--cf-muted)]">
+                    PNG, JPG, WebP or SVG · Client-side white-BG removal &amp; DPI check
+                  </p>
+                </div>
+
+                {/* Quick Sample Studio Emblems */}
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-mono uppercase text-[var(--cf-muted)]">
+                    Or Try Instant Studio Emblems
+                  </p>
+                  <div className="grid grid-cols-3 gap-2">
+                    {SAMPLE_EMBLEMS.map((emb) => (
+                      <button
+                        key={emb.id}
+                        type="button"
+                        onClick={() => handleArtworkSelected(emb.dataUrl, `${emb.name}.svg`)}
+                        className="p-2 rounded-xl border border-[var(--cf-border)] bg-[var(--cf-bg)] hover:border-[var(--cf-cobalt)] flex flex-col items-center gap-1.5 cursor-pointer"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={emb.dataUrl}
+                          alt={emb.name}
+                          className="w-9 h-9 rounded-lg object-contain bg-white border border-[var(--cf-border)]"
+                        />
+                        <span className="text-[11px] font-medium text-[var(--cf-ink)] truncate max-w-full">
+                          {emb.name}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {design.artworkDataUrl && (
+                  <div className="rounded-2xl border border-[var(--cf-border)] bg-[var(--cf-bg)] p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold ${
+                          dpiReport.status === "low"
+                            ? "bg-[var(--cf-amber)] text-[#111827]"
+                            : "bg-[var(--cf-cobalt-soft)] text-[var(--cf-cobalt)]"
+                        }`}
+                      >
+                        {processingImg ? "Processing..." : dpiReport.label}
+                      </span>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          commitState((prev) => ({
+                            ...prev,
+                            artworkDataUrl: null,
+                            artworkRawDataUrl: null,
+                            artworkName: null,
+                          }))
+                        }
+                        className="text-xs text-red-500 font-medium cursor-pointer"
+                      >
+                        Remove Art
+                      </button>
+                    </div>
+
+                    {/* Dual Mode: Apply On Product vs Maker Reference Only */}
+                    <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[var(--cf-subtle)]">
+                      {(
+                        [
+                          ["on-product", "Place on Product"],
+                          ["reference-only", "Maker Reference Only"],
+                        ] as const
+                      ).map(([mode, label]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() =>
+                            commitState((prev) => ({ ...prev, artworkMode: mode }))
+                          }
+                          className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                            design.artworkMode === mode
+                              ? "bg-[var(--cf-surface)] text-[var(--cf-ink)] shadow-xs"
+                              : "text-[var(--cf-muted)]"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Background Removal + Stencil Switches */}
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={toggleRemoveBg}
+                        className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+                          design.artworkRemoveBg
+                            ? "border-[var(--cf-cobalt)] bg-[var(--cf-cobalt-soft)] text-[var(--cf-cobalt)]"
+                            : "border-[var(--cf-border)] bg-[var(--cf-surface)] text-[var(--cf-muted)]"
+                        }`}
+                      >
+                        {design.artworkRemoveBg ? "✓ White BG Stripped" : "Strip White BG"}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={toggleStencilMode}
+                        className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+                          design.artworkStencil
+                            ? "border-[var(--cf-amber)] bg-[var(--cf-amber-soft)] text-[var(--cf-ink)]"
+                            : "border-[var(--cf-border)] bg-[var(--cf-surface)] text-[var(--cf-muted)]"
+                        }`}
+                      >
+                        {design.artworkStencil ? "✓ Foil/Laser Stencil" : "Convert to Stencil"}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <label className="text-xs text-[var(--cf-muted)] space-y-1">
+                        <span className="flex justify-between font-mono text-[11px]">
+                          <span>SCALE</span>
+                          <span>{Math.round(design.artworkScale * 100)}%</span>
+                        </span>
+                        <input
+                          type="range"
+                          min={24}
+                          max={92}
+                          value={Math.round(design.artworkScale * 100)}
+                          onChange={(e) =>
+                            commitState(
+                              (prev) => ({
+                                ...prev,
+                                artworkScale: Number(e.target.value) / 100,
+                              }),
+                              false
+                            )
+                          }
+                          className="w-full accent-[var(--cf-cobalt)]"
+                        />
+                      </label>
+                      <label className="text-xs text-[var(--cf-muted)] space-y-1">
+                        <span className="flex justify-between font-mono text-[11px]">
+                          <span>ANGLE</span>
+                          <span>{design.artworkRotation}°</span>
+                        </span>
+                        <input
+                          type="range"
+                          min={-30}
+                          max={30}
+                          value={design.artworkRotation}
+                          onChange={(e) =>
+                            commitState(
+                              (prev) => ({
+                                ...prev,
+                                artworkRotation: Number(e.target.value),
+                              }),
+                              false
+                            )
+                          }
+                          className="w-full accent-[var(--cf-cobalt)]"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-[11px] font-mono uppercase text-[var(--cf-muted)] mb-1">
+                    Maker Reference Instructions
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={140}
+                    value={design.makerNote}
+                    onChange={(e) =>
+                      commitState((prev) => ({ ...prev, makerNote: e.target.value }))
+                    }
+                    placeholder="Optional workshop brief (e.g. 'Trace only outer crest, center 15mm above base seam')"
+                    className="w-full p-2.5 rounded-xl border border-[var(--cf-border)] bg-[var(--cf-bg)] text-xs text-[var(--cf-ink)] focus:outline-none focus:border-[var(--cf-cobalt)]"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* TAB 5: PRICING SUMMARY & TEAM BATCH ROSTER */}
+            {activeTab === "summary" && (
+              <div className="space-y-4">
+                {/* Team Multi-Name Roster */}
+                <div className="rounded-2xl border border-[var(--cf-border)] bg-[var(--cf-bg)] p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Users className="w-4 h-4 text-[var(--cf-cobalt)]" />
+                      <div>
+                        <p className="text-xs font-bold text-[var(--cf-ink)]">
+                          Team / Event Multi-Name Batch
+                        </p>
+                        <p className="text-[11px] text-[var(--cf-muted)]">
+                          5+ units = 10% off · 10+ units = 15% off
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        commitState((prev) => ({
+                          ...prev,
+                          batchEnabled: !prev.batchEnabled,
+                          batchNamesRaw:
+                            prev.batchNamesRaw ||
+                            "M. Akinlade\nT. Okafor\nA. Bello\nS. Mensah\nD. Adeyemi",
+                        }));
+                        playSwatchTick();
+                      }}
+                      className={`px-3 py-1 rounded-full text-xs font-semibold cursor-pointer ${
+                        design.batchEnabled
+                          ? "bg-[var(--cf-cobalt)] text-white"
+                          : "bg-[var(--cf-surface)] border border-[var(--cf-border)] text-[var(--cf-muted)]"
+                      }`}
+                    >
+                      {design.batchEnabled ? "Active" : "Enable"}
+                    </button>
+                  </div>
+
+                  {design.batchEnabled ? (
+                    <div className="space-y-1.5">
+                      <textarea
+                        rows={3}
+                        value={design.batchNamesRaw}
+                        onChange={(e) =>
+                          commitState((prev) => ({
+                            ...prev,
+                            batchNamesRaw: e.target.value,
+                          }))
+                        }
+                        placeholder="One recipient name per line..."
+                        className="w-full p-2.5 rounded-xl border border-[var(--cf-border)] bg-[var(--cf-surface)] text-xs font-mono text-[var(--cf-ink)]"
+                      />
+                      <p className="text-[11px] font-mono text-[var(--cf-cobalt)]">
+                        {batchNames.length} personalized units queued
+                        {price.discountPercent > 0
+                          ? ` · ${price.discountPercent}% bulk discount unlocked!`
+                          : ""}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between pt-1">
+                      <span className="text-xs text-[var(--cf-muted)]">Quantity</span>
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            commitState((prev) => ({
+                              ...prev,
+                              quantity: Math.max(1, prev.quantity - 1),
+                            }))
+                          }
+                          className="w-7 h-7 rounded-lg border border-[var(--cf-border)] bg-[var(--cf-surface)] text-sm font-bold cursor-pointer"
+                        >
+                          -
+                        </button>
+                        <span className="cf-tabular text-sm font-bold w-6 text-center">
+                          {design.quantity}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            commitState((prev) => ({
+                              ...prev,
+                              quantity: Math.min(50, prev.quantity + 1),
+                            }))
+                          }
+                          className="w-7 h-7 rounded-lg border border-[var(--cf-border)] bg-[var(--cf-surface)] text-sm font-bold cursor-pointer"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Rush Production Toggle */}
+                <label className="rounded-2xl border border-[var(--cf-border)] bg-[var(--cf-bg)] p-3 flex items-center justify-between gap-2 cursor-pointer">
+                  <div>
+                    <p className="text-xs font-semibold text-[var(--cf-ink)]">
+                      48h Priority Craft Queue
+                    </p>
+                    <p className="text-[11px] text-[var(--cf-muted)]">
+                      Ships in 2 business days instead of {product.leadTimeDays} days
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="cf-tabular text-xs font-mono font-semibold text-[var(--cf-amber)]">
+                      +$15.00
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={design.rushProduction}
+                      onChange={(e) =>
+                        commitState((prev) => ({
+                          ...prev,
+                          rushProduction: e.target.checked,
+                        }))
+                      }
+                      className="w-4 h-4 accent-[var(--cf-cobalt)]"
+                    />
+                  </div>
+                </label>
+
+                <button
+                  type="button"
+                  onClick={handleSaveDraft}
+                  className="w-full py-2.5 px-4 rounded-xl border border-[var(--cf-border)] bg-[var(--cf-surface)] hover:border-[var(--cf-cobalt)] text-xs font-semibold text-[var(--cf-ink)] inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <BookmarkCheck className="w-4 h-4 text-[var(--cf-cobalt)]" />
+                  Save Current Build to Drafts
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Live Dynamic Pricing Ledger */}
+          <div className="cf-card rounded-3xl p-4 sm:p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-mono uppercase tracking-wider text-[var(--cf-muted)] font-semibold">
+                Dynamic Pricing Ledger
+              </span>
+              {price.discountPercent > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-[var(--cf-amber)] text-[#111827] text-[11px] font-mono font-bold">
+                  -{price.discountPercent}% TIER APPLIED
+                </span>
+              )}
+            </div>
+
+            <ul className="space-y-1.5 text-xs">
+              {price.items.map((line) => (
+                <li
+                  key={line.id}
+                  className="flex items-center justify-between gap-2 text-[var(--cf-body)]"
+                >
+                  <span className="truncate">
+                    <strong className="font-semibold text-[var(--cf-ink)]">
+                      {line.label}
+                    </strong>{" "}
+                    <span className="text-[var(--cf-muted)]">· {line.detail}</span>
+                  </span>
+                  <span className="cf-tabular font-mono font-semibold text-[var(--cf-ink)] shrink-0">
+                    {formatMoney(line.amountCents)}
+                  </span>
+                </li>
+              ))}
+              {price.discountCents > 0 && (
+                <li className="flex items-center justify-between gap-2 text-emerald-600 dark:text-emerald-400 font-semibold">
+                  <span>
+                    Bulk Roster Savings ({price.effectiveQuantity} units)
+                  </span>
+                  <span className="cf-tabular font-mono">
+                    {formatMoney(-price.discountCents)}
+                  </span>
+                </li>
+              )}
+            </ul>
+
+            <div className="pt-3 border-t border-[var(--cf-border)] flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[11px] font-mono text-[var(--cf-muted)]">
+                  TOTAL ({price.effectiveQuantity} UNIT
+                  {price.effectiveQuantity > 1 ? "S" : ""})
+                </p>
+                <p
+                  className="cf-tabular text-2xl font-bold text-[var(--cf-ink)]"
+                  style={{ fontFamily: "var(--font-display)" }}
+                >
+                  {formatMoney(price.totalCents)}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleAddToBag}
+                className="h-12 px-5 rounded-2xl bg-[var(--cf-cobalt)] hover:bg-[var(--cf-cobalt-hover)] text-white text-sm font-semibold inline-flex items-center gap-2 shadow-md cf-btn-tactile cursor-pointer"
+              >
+                <ShoppingBag className="w-4 h-4" />
+                <span>Add Custom Build</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Guided Spotlight Tour & Drafts Modal */}
+      <StudioGuidedTour
+        open={tourOpen}
+        stepIndex={tourStep}
+        onSelectStep={openTourAt}
+        onClose={() => setTourOpen(false)}
+      />
+
+      <DraftsCompareModal
+        open={draftsOpen}
+        drafts={drafts}
+        onClose={() => setDraftsOpen(false)}
+        onLoadDraft={(d) => {
+          commitState(() => d.state);
+          showToast(`Loaded "${d.title}"`);
+        }}
+        onDeleteDraft={async (id) => {
+          await deleteDraft(id);
+          setDrafts(await listDrafts());
+        }}
+      />
+    </div>
+  );
+}
