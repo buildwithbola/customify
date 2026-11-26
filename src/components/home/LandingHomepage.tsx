@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Code2, ImagePlus, ShieldCheck, Users } from "lucide-react";
 import { CUSTOM_PRODUCTS, getProductById, ProductId } from "@/data/catalog";
-import { renderPodMockupToCanvas } from "@/lib/podCanvasEngine";
+import { preloadAllPodBlanks, renderPodMockupToCanvas } from "@/lib/podCanvasEngine";
 import { calculatePrice, CustomDesignState, formatMoney } from "@/lib/pricingEngine";
 import { createDefaultState, encodeDesignToQuery } from "@/lib/urlState";
 import { InteractiveWalkthrough } from "./InteractiveWalkthrough";
@@ -60,12 +60,19 @@ export function LandingHomepage() {
   );
 
   useEffect(() => {
+    preloadAllPodBlanks();
+  }, []);
+
+  useEffect(() => {
     const canvas = heroCanvasRef.current;
     if (!canvas) return;
-    renderPodMockupToCanvas(canvas, heroProduct, heroDesign, {
-      size: 680,
-      showSafeZone: false,
-    }).catch(() => {});
+    const raf = window.requestAnimationFrame(() => {
+      renderPodMockupToCanvas(canvas, heroProduct, heroDesign, {
+        size: 560,
+        showSafeZone: false,
+      }).catch(() => {});
+    });
+    return () => window.cancelAnimationFrame(raf);
   }, [heroProduct, heroDesign]);
 
   const studioHandoffUrl = `/studio?${encodeDesignToQuery(heroDesign)}`;

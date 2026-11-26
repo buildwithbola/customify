@@ -158,10 +158,13 @@ export function InteractiveWalkthrough() {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    renderPodMockupToCanvas(canvas, hoodieProduct, simulatedState, {
-      size: 640,
-      showSafeZone: activeIdx >= 2,
-    }).catch(() => {});
+    const raf = window.requestAnimationFrame(() => {
+      renderPodMockupToCanvas(canvas, hoodieProduct, simulatedState, {
+        size: 520,
+        showSafeZone: activeIdx >= 2,
+      }).catch(() => {});
+    });
+    return () => window.cancelAnimationFrame(raf);
   }, [hoodieProduct, simulatedState, activeIdx]);
 
   return (

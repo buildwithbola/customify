@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Grid, Move, Ruler, Sun, ZoomIn, ZoomOut } from "lucide-react";
 import { CustomProduct } from "@/data/catalog";
 import { CustomDesignState } from "@/lib/pricingEngine";
-import { renderPodMockupToCanvas } from "@/lib/podCanvasEngine";
+import { preloadAllPodBlanks, renderPodMockupToCanvas } from "@/lib/podCanvasEngine";
 
 interface ProductPreviewStageProps {
   product: CustomProduct;
@@ -36,6 +36,7 @@ export function ProductPreviewStage({
   const [showSafeZone, setShowSafeZone] = useState(!compact);
   const [zoomed, setZoomed] = useState(false);
   const [dragging, setDragging] = useState<"text" | "artwork" | null>(null);
+  const [canvasReady, setCanvasReady] = useState(false);
 
   const material =
     product.materials.find((m) => m.id === state.materialId) ?? product.materials[0];
@@ -43,20 +44,27 @@ export function ProductPreviewStage({
     product.techniques.find((t) => t.id === state.techniqueId) ?? product.techniques[0];
 
   useEffect(() => {
+    preloadAllPodBlanks();
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
     const canvas = canvasRef.current;
     if (!canvas) return;
-    renderPodMockupToCanvas(canvas, product, state, {
-      size: compact ? 640 : 760,
-      showSafeZone: false,
-      warmLight,
-    }).catch(() => {
-      if (!cancelled) {
-        // Fallback silently if image hasn't loaded yet
-      }
+    const rafId = window.requestAnimationFrame(() => {
+      renderPodMockupToCanvas(canvas, product, state, {
+        size: compact ? 520 : 640,
+        showSafeZone: false,
+        warmLight,
+      })
+        .then(() => {
+          if (!cancelled) setCanvasReady(true);
+        })
+        .catch(() => {});
     });
     return () => {
       cancelled = true;
+      window.cancelAnimationFrame(rafId);
     };
   }, [canvasRef, product, state, warmLight, compact]);
 
@@ -187,12 +195,21 @@ export function ProductPreviewStage({
           !compact ? "cursor-grab active:cursor-grabbing" : ""
         }`}
       >
+        {/* Immediate base studio photo fallback so switching products never shows an empty canvas */}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={product.studioImage}
+          alt={product.name}
+          className={`absolute inset-0 w-full h-full object-cover pointer-events-none transition-transform duration-300 cf-ease ${
+            zoomed || view === "macro" ? "scale-[1.28]" : "scale-100"
+          }`}
+        />
         <canvas
           ref={canvasRef}
           aria-label={`Live photorealistic Print-on-Demand preview of ${product.name}`}
-          className={`w-full h-full object-cover transition-transform duration-300 cf-ease ${
-            zoomed || view === "macro" ? "scale-[1.28]" : "scale-100"
-          }`}
+          className={`relative w-full h-full object-cover transition-all duration-300 cf-ease ${
+            canvasReady ? "opacity-100" : "opacity-0"
+          } ${zoomed || view === "macro" ? "scale-[1.28]" : "scale-100"}`}
         />
 
         {/* Overlay Safe Print Zone & Blueprint Dimensions */}

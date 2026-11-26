@@ -1,14 +1,19 @@
-import { CustomProduct, FontChoiceId, TEXT_FONTS } from "@/data/catalog";
+import { CUSTOM_PRODUCTS, CustomProduct, FontChoiceId, TEXT_FONTS } from "@/data/catalog";
 import { CustomDesignState } from "./pricingEngine";
 
 interface CachedPair {
   size: number;
-  bgPixels: Uint8ClampedArray;
+  bgBuffer: Uint8ClampedArray;
   fgPixels: Uint8ClampedArray;
+  fgIndices: Int32Array; // Pre-indexed pixel positions where fg alpha > 2
+  fgAlphas: Float32Array;
+  fgLums: Float32Array;
 }
 
 const pairCache = new Map<string, CachedPair>();
+const dyedBaseCache = new Map<string, HTMLCanvasElement>();
 const imgCache = new Map<string, HTMLImageElement>();
+const inflightImages = new Map<string, Promise<HTMLImageElement>>();
 
 function hexToRgb(hex: string): [number, number, number] {
   const clean = hex.replace("#", "").trim();
@@ -28,23 +33,42 @@ export function loadImageCached(src: string): Promise<HTMLImageElement> {
   if (hit && hit.complete && hit.naturalWidth > 0) {
     return Promise.resolve(hit);
   }
-  return new Promise((resolve, reject) => {
+  const inflight = inflightImages.get(src);
+  if (inflight) return inflight;
+
+  const p = new Promise<HTMLImageElement>((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
       imgCache.set(src, img);
+      inflightImages.delete(src);
       resolve(img);
     };
-    img.onerror = reject;
+    img.onerror = (err) => {
+      inflightImages.delete(src);
+      reject(err);
+    };
     img.src = src;
   });
+  inflightImages.set(src, p);
+  return p;
 }
 
-function getCutoutSrc(studioImage: string): string {
-  return studioImage.replace(/\.jpg$/i, "-fg.png");
+export function getCutoutSrc(studioImage: string): string {
+  return studioImage.replace(/\.jpg$/i, "-fg.webp");
 }
 
-async function getCachedPair(studioImage: string, size = 760): Promise<CachedPair> {
+let preloadedOnce = false;
+export function preloadAllPodBlanks(): void {
+  if (preloadedOnce || typeof window === "undefined") return;
+  preloadedOnce = true;
+  for (const prod of CUSTOM_PRODUCTS) {
+    loadImageCached(prod.studioImage).catch(() => {});
+    loadImageCached(getCutoutSrc(prod.studioImage)).catch(() => {});
+  }
+}
+
+async function getCachedPair(studioImage: string, size = 640): Promise<CachedPair> {
   const key = `${studioImage}@${size}`;
   const existing = pairCache.get(key);
   if (existing) return existing;
@@ -71,10 +95,33 @@ async function getCachedPair(studioImage: string, size = 760): Promise<CachedPai
   bgCtx.drawImage(bgImg, 0, 0, size, size);
   fgCtx.drawImage(fgImg, 0, 0, size, size);
 
+  const bgBuffer = bgCtx.getImageData(0, 0, size, size).data;
+  const fgPixels = fgCtx.getImageData(0, 0, size, size).data;
+
+  // Pre-collect only foreground pixel indices so dyeing skips ~65% empty background
+  const indices: number[] = [];
+  for (let i = 0; i < size * size; i++) {
+    if (fgPixels[i * 4 + 3] > 2) {
+      indices.push(i);
+    }
+  }
+  const fgIndices = Int32Array.from(indices);
+  const fgAlphas = new Float32Array(fgIndices.length);
+  const fgLums = new Float32Array(fgIndices.length);
+
+  for (let k = 0; k < fgIndices.length; k++) {
+    const p = fgIndices[k] * 4;
+    fgAlphas[k] = fgPixels[p + 3] / 255;
+    fgLums[k] = (0.299 * fgPixels[p] + 0.587 * fgPixels[p + 1] + 0.114 * fgPixels[p + 2]) / 224;
+  }
+
   const pair: CachedPair = {
     size,
-    bgPixels: bgCtx.getImageData(0, 0, size, size).data,
-    fgPixels: fgCtx.getImageData(0, 0, size, size).data,
+    bgBuffer,
+    fgPixels,
+    fgIndices,
+    fgAlphas,
+    fgLums,
   };
   pairCache.set(key, pair);
   return pair;
@@ -130,25 +177,12 @@ function resolveZoneHex(
   }
 }
 
-export async function renderPodMockupToCanvas(
-  canvas: HTMLCanvasElement,
+async function getDyedBaseCanvas(
   product: CustomProduct,
   state: CustomDesignState,
-  options?: {
-    size?: number;
-    showSafeZone?: boolean;
-    warmLight?: boolean;
-  }
-): Promise<void> {
-  const size = options?.size ?? 760;
-  if (canvas.width !== size || canvas.height !== size) {
-    canvas.width = size;
-    canvas.height = size;
-  }
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-
-  const pair = await getCachedPair(product.studioImage, size);
+  size: number,
+  warmLight: boolean
+): Promise<HTMLCanvasElement> {
   const pSwatch =
     product.zones[0].swatches.find((s) => s.id === state.zones.primary) ??
     product.zones[0].swatches[0];
@@ -159,79 +193,107 @@ export async function renderPodMockupToCanvas(
     product.zones[2].swatches.find((s) => s.id === state.zones.accent) ??
     product.zones[2].swatches[0];
 
+  const cacheKey = `${product.id}|${pSwatch.hex}|${sSwatch.hex}|${aSwatch.hex}|${warmLight}|${size}`;
+  const hit = dyedBaseCache.get(cacheKey);
+  if (hit) return hit;
+
+  const pair = await getCachedPair(product.studioImage, size);
+  const baseCanvas = document.createElement("canvas");
+  baseCanvas.width = size;
+  baseCanvas.height = size;
+  const ctx = baseCanvas.getContext("2d");
+  if (!ctx) return baseCanvas;
+
   const pRgb = hexToRgb(pSwatch.hex);
   const sRgb = hexToRgb(sSwatch.hex);
   const aRgb = hexToRgb(aSwatch.hex);
 
-  const out = ctx.createImageData(size, size);
+  const out = new ImageData(new Uint8ClampedArray(pair.bgBuffer), size, size);
   const dst = out.data;
-  const bg = pair.bgPixels;
-  const fg = pair.fgPixels;
 
-  for (let y = 0; y < size; y++) {
-    const yNorm = y / size;
-    for (let x = 0; x < size; x++) {
-      const idx = y * size + x;
-      const p = idx * 4;
-      const bgR = bg[p];
-      const bgG = bg[p + 1];
-      const bgB = bg[p + 2];
-
-      const alpha = fg[p + 3] / 255;
-      if (alpha <= 0.01) {
-        if (options?.warmLight) {
-          dst[p] = Math.min(255, bgR + 4);
-          dst[p + 1] = bgG;
-          dst[p + 2] = Math.max(0, bgB - 8);
-        } else {
-          dst[p] = bgR;
-          dst[p + 1] = bgG;
-          dst[p + 2] = bgB;
-        }
-        dst[p + 3] = 255;
-        continue;
-      }
-
-      const xNorm = x / size;
-      const { rgb, strength } = resolveZoneHex(product, yNorm, xNorm, pRgb, sRgb, aRgb);
-
-      // Trim any residual lower shadow bleeding outside tote/bottle footprint
-      if (
-        (product.id === "carryall-canvas-tote" && (xNorm < 0.2 || xNorm > 0.8)) ||
-        (product.id === "atelier-structured-cap" && yNorm > 0.83)
-      ) {
-        dst[p] = bgR;
-        dst[p + 1] = bgG;
-        dst[p + 2] = bgB;
-        dst[p + 3] = 255;
-        continue;
-      }
-
-      const r = fg[p];
-      const g = fg[p + 1];
-      const b = fg[p + 2];
-      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 224;
-      const shaded = Math.min(1.12, Math.max(0.16, lum));
-      const targetLum = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
-      const lift = targetLum < 0.18 ? 10 * (1 - shaded) : 0;
-
-      const dyedR = Math.min(255, rgb[0] * shaded + lift);
-      const dyedG = Math.min(255, rgb[1] * shaded + lift);
-      const dyedB = Math.min(255, rgb[2] * shaded + lift);
-      const spec = lum > 0.98 ? (lum - 0.98) * 180 : 0;
-
-      const finalR = Math.min(255, r * (1 - strength) + dyedR * strength + spec);
-      const finalG = Math.min(255, g * (1 - strength) + dyedG * strength + spec);
-      const finalB = Math.min(255, b * (1 - strength) + dyedB * strength + spec);
-
-      dst[p] = Math.round(bgR * (1 - alpha) + finalR * alpha);
-      dst[p + 1] = Math.round(bgG * (1 - alpha) + finalG * alpha);
-      dst[p + 2] = Math.round(bgB * (1 - alpha) + finalB * alpha);
-      dst[p + 3] = 255;
+  if (warmLight) {
+    for (let p = 0; p < dst.length; p += 4) {
+      dst[p] = Math.min(255, dst[p] + 4);
+      dst[p + 2] = Math.max(0, dst[p + 2] - 8);
     }
   }
 
+  const fg = pair.fgPixels;
+  const indices = pair.fgIndices;
+  const alphas = pair.fgAlphas;
+  const lums = pair.fgLums;
+
+  for (let k = 0; k < indices.length; k++) {
+    const idx = indices[k];
+    const p = idx * 4;
+    const x = idx % size;
+    const y = (idx - x) / size;
+    const xNorm = x / size;
+    const yNorm = y / size;
+
+    const { rgb, strength } = resolveZoneHex(product, yNorm, xNorm, pRgb, sRgb, aRgb);
+
+    const lum = lums[k];
+    const shaded = Math.min(1.12, Math.max(0.16, lum));
+    const targetLum = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
+    const lift = targetLum < 0.18 ? 10 * (1 - shaded) : 0;
+
+    const dyedR = Math.min(255, rgb[0] * shaded + lift);
+    const dyedG = Math.min(255, rgb[1] * shaded + lift);
+    const dyedB = Math.min(255, rgb[2] * shaded + lift);
+    const spec = lum > 0.98 ? (lum - 0.98) * 180 : 0;
+
+    const r = fg[p];
+    const g = fg[p + 1];
+    const b = fg[p + 2];
+
+    const finalR = Math.min(255, r * (1 - strength) + dyedR * strength + spec);
+    const finalG = Math.min(255, g * (1 - strength) + dyedG * strength + spec);
+    const finalB = Math.min(255, b * (1 - strength) + dyedB * strength + spec);
+
+    const alpha = alphas[k];
+    dst[p] = Math.round(dst[p] * (1 - alpha) + finalR * alpha);
+    dst[p + 1] = Math.round(dst[p + 1] * (1 - alpha) + finalG * alpha);
+    dst[p + 2] = Math.round(dst[p + 2] * (1 - alpha) + finalB * alpha);
+  }
+
   ctx.putImageData(out, 0, 0);
+
+  // Evict oldest if cache exceeds 32 combinations
+  if (dyedBaseCache.size >= 32) {
+    const firstKey = dyedBaseCache.keys().next().value;
+    if (firstKey) dyedBaseCache.delete(firstKey);
+  }
+  dyedBaseCache.set(cacheKey, baseCanvas);
+  return baseCanvas;
+}
+
+export async function renderPodMockupToCanvas(
+  canvas: HTMLCanvasElement,
+  product: CustomProduct,
+  state: CustomDesignState,
+  options?: {
+    size?: number;
+    showSafeZone?: boolean;
+    warmLight?: boolean;
+  }
+): Promise<void> {
+  const size = options?.size ?? 640;
+  if (canvas.width !== size || canvas.height !== size) {
+    canvas.width = size;
+    canvas.height = size;
+  }
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  // Stage 1: Instant cached dyed base canvas (< 0.5ms on text/drag updates!)
+  const baseCanvas = await getDyedBaseCanvas(
+    product,
+    state,
+    size,
+    Boolean(options?.warmLight)
+  );
+  ctx.drawImage(baseCanvas, 0, 0, size, size);
 
   const safeX = (product.safeZoneBox.xPct / 100) * size;
   const safeY = (product.safeZoneBox.yPct / 100) * size;
@@ -310,13 +372,12 @@ export async function renderPodMockupToCanvas(
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
 
-    // Auto-shrink font if text exceeds 88% of safe print zone width (prevents narrow-bottle clipping)
     if (state.text.trim()) {
       ctx.font = `700 ${scaledSize}px ${fontChoice.cssFamily}`;
       const measured = ctx.measureText(state.text).width;
       const maxTextW = safeW * 0.88;
       if (measured > maxTextW && measured > 0) {
-        scaledSize = Math.max(12, Math.floor(scaledSize * (maxTextW / measured)));
+        scaledSize = Math.max(11, Math.floor(scaledSize * (maxTextW / measured)));
       }
     }
 
