@@ -27,7 +27,7 @@ export function createDefaultState(product: CustomProduct): CustomDesignState {
     artworkNaturalH: 0,
     artworkMode: "on-product",
     artworkRemoveBg: true,
-    artworkStencil: false,
+    artworkStencil: true,
     artworkScale: 0.34,
     artworkX: 50,
     artworkY: 28,

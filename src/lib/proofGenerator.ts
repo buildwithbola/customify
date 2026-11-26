@@ -10,41 +10,19 @@ export function generateProofId(): string {
   return code;
 }
 
-export async function renderSvgElementToPngDataUrl(
-  svgEl: SVGSVGElement | null,
-  width = 520,
-  height = 520
-): Promise<string | null> {
-  if (!svgEl) return null;
+export function captureCanvasThumbnail(
+  canvasEl: HTMLCanvasElement | null,
+  size = 320
+): string | null {
+  if (!canvasEl) return null;
   try {
-    const clone = svgEl.cloneNode(true) as SVGSVGElement;
-    clone.setAttribute("width", String(width));
-    clone.setAttribute("height", String(height));
-    const serialized = new XMLSerializer().serializeToString(clone);
-    const svgBlob = new Blob([serialized], { type: "image/svg+xml;charset=utf-8" });
-    const url = URL.createObjectURL(svgBlob);
-
-    return await new Promise((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          ctx.fillStyle = "#F8FAFC";
-          ctx.fillRect(0, 0, width, height);
-          ctx.drawImage(img, 0, 0, width, height);
-        }
-        URL.revokeObjectURL(url);
-        resolve(canvas.toDataURL("image/png"));
-      };
-      img.onerror = () => {
-        URL.revokeObjectURL(url);
-        resolve(null);
-      };
-      img.src = url;
-    });
+    const out = document.createElement("canvas");
+    out.width = size;
+    out.height = size;
+    const ctx = out.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(canvasEl, 0, 0, size, size);
+    return out.toDataURL("image/png");
   } catch {
     return null;
   }
@@ -54,10 +32,10 @@ export async function downloadProductionProofPng(options: {
   product: CustomProduct;
   state: CustomDesignState;
   price: PriceBreakdown;
-  svgEl: SVGSVGElement | null;
+  canvasEl: HTMLCanvasElement | null;
   dpiLabel: string;
 }): Promise<string> {
-  const { product, state, price, svgEl, dpiLabel } = options;
+  const { product, state, price, canvasEl, dpiLabel } = options;
   const proofId = generateProofId();
   const canvas = document.createElement("canvas");
   canvas.width = 1200;
@@ -65,11 +43,9 @@ export async function downloadProductionProofPng(options: {
   const ctx = canvas.getContext("2d");
   if (!ctx) return proofId;
 
-  // Studio Daylight background
   ctx.fillStyle = "#F9FAFB";
   ctx.fillRect(0, 0, 1200, 760);
 
-  // Header bar
   ctx.fillStyle = "#111827";
   ctx.fillRect(0, 0, 1200, 88);
 
@@ -94,17 +70,8 @@ export async function downloadProductionProofPng(options: {
   ctx.fill();
   ctx.stroke();
 
-  const thumbUrl = await renderSvgElementToPngDataUrl(svgEl, 480, 480);
-  if (thumbUrl) {
-    await new Promise<void>((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        ctx.drawImage(img, 64, 144, 480, 480);
-        resolve();
-      };
-      img.onerror = () => resolve();
-      img.src = thumbUrl;
-    });
+  if (canvasEl) {
+    ctx.drawImage(canvasEl, 64, 144, 480, 480);
   }
 
   ctx.fillStyle = "#475569";
@@ -169,7 +136,6 @@ export async function downloadProductionProofPng(options: {
     y += 42;
   }
 
-  // Total strip
   ctx.fillStyle = "#EFF6FF";
   ctx.beginPath();
   ctx.roundRect(632, 608, 488, 68, 14);

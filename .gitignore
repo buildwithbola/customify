@@ -34,3 +34,6 @@ next-env.d.ts
 /qa_*.mjs
 /qa_*.png
 /qa_*.json
+
+.vercel
+.env*

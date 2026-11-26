@@ -192,9 +192,9 @@ export const CUSTOM_PRODUCTS: CustomProduct[] = [
       "Vacuum-insulated 18/8 stainless steel flask engineered for crisp rotary laser etching and full-color UV branding.",
     basePriceCents: 4200,
     leadTimeDays: 3,
-    studioImage: "/images/studio/product-bottle.jpg",
+    studioImage: "/images/studio/pod-bottle.jpg",
     printZoneMm: { width: 68, height: 112, label: "68 × 112 mm vertical cylinder" },
-    safeZoneBox: { xPct: 37, yPct: 34, wPct: 26, hPct: 44 },
+    safeZoneBox: { xPct: 40, yPct: 36, wPct: 20, hPct: 42 },
     shopifyVariantId: "48291034101",
     materials: [
       {
@@ -327,9 +327,9 @@ export const CUSTOM_PRODUCTS: CustomProduct[] = [
       "Hand-finished leather tech and travel pouch featuring solid metal zipper tracks, waxed linen stitching, and heated brass die stamping.",
     basePriceCents: 6800,
     leadTimeDays: 4,
-    studioImage: "/images/studio/product-pouch.png",
+    studioImage: "/images/studio/pod-pouch.jpg",
     printZoneMm: { width: 95, height: 58, label: "95 × 58 mm front hide panel" },
-    safeZoneBox: { xPct: 24, yPct: 37, wPct: 52, hPct: 36 },
+    safeZoneBox: { xPct: 24, yPct: 35, wPct: 52, hPct: 34 },
     shopifyVariantId: "48291034205",
     materials: [
       {
@@ -464,9 +464,9 @@ export const CUSTOM_PRODUCTS: CustomProduct[] = [
       "Cut-and-sew heavyweight cotton hoodie with double-lined structured hood, custom drawcord aglets, and chain-stitch or puff-print personalization.",
     basePriceCents: 9400,
     leadTimeDays: 5,
-    studioImage: "/images/studio/product-hoodie.png",
+    studioImage: "/images/studio/pod-hoodie.jpg",
     printZoneMm: { width: 240, height: 260, label: "240 × 260 mm chest & torso print area" },
-    safeZoneBox: { xPct: 33, yPct: 31, wPct: 34, hPct: 33 },
+    safeZoneBox: { xPct: 35, yPct: 29, wPct: 30, hPct: 28 },
     shopifyVariantId: "48291034312",
     materials: [
       {
@@ -602,9 +602,9 @@ export const CUSTOM_PRODUCTS: CustomProduct[] = [
       "Mid-profile 6-panel cap crafted in brushed cotton twill or Scottish waxed canvas, fitted with metal strap hardware and raised front embroidery.",
     basePriceCents: 3800,
     leadTimeDays: 3,
-    studioImage: "/images/studio/product-cap.png",
+    studioImage: "/images/studio/pod-cap.jpg",
     printZoneMm: { width: 110, height: 55, label: "110 × 55 mm front crown panel" },
-    safeZoneBox: { xPct: 33, yPct: 26, wPct: 34, hPct: 26 },
+    safeZoneBox: { xPct: 29, yPct: 27, wPct: 29, hPct: 25 },
     shopifyVariantId: "48291034409",
     materials: [
       {
@@ -739,9 +739,9 @@ export const CUSTOM_PRODUCTS: CustomProduct[] = [
       "Oversized daily studio tote with a 16-inch padded laptop sleeve, box-stitched cotton webbing handles, and customizable front panel.",
     basePriceCents: 5800,
     leadTimeDays: 4,
-    studioImage: "/images/studio/product-tote.png",
+    studioImage: "/images/studio/pod-tote.jpg",
     printZoneMm: { width: 190, height: 180, label: "190 × 180 mm center canvas face" },
-    safeZoneBox: { xPct: 30, yPct: 40, wPct: 40, hPct: 34 },
+    safeZoneBox: { xPct: 31, yPct: 42, wPct: 38, hPct: 33 },
     shopifyVariantId: "48291034522",
     materials: [
       {

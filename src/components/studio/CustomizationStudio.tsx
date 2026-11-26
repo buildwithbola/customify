@@ -50,9 +50,9 @@ import {
 } from "@/lib/urlState";
 import { deleteDraft, listDrafts, saveDraft, SavedDraft } from "@/lib/draftsDb";
 import {
+  captureCanvasThumbnail,
   downloadProductionProofPng,
   generateProofId,
-  renderSvgElementToPngDataUrl,
 } from "@/lib/proofGenerator";
 import {
   isSoundEnabled,
@@ -70,7 +70,7 @@ type InspectorTab = "material" | "colours" | "text" | "artwork" | "summary";
 export function CustomizationStudio() {
   const searchParams = useSearchParams();
   const { addToBag } = useBag();
-  const svgRef = useRef<SVGSVGElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const initialState = useMemo(() => {
@@ -322,7 +322,7 @@ export function CustomizationStudio() {
   };
 
   const handleSaveDraft = async () => {
-    const thumb = await renderSvgElementToPngDataUrl(svgRef.current, 280, 280);
+    const thumb = captureCanvasThumbnail(canvasRef.current, 280);
     const mat =
       product.materials.find((m) => m.id === design.materialId) ?? product.materials[0];
     const draft: SavedDraft = {
@@ -345,7 +345,7 @@ export function CustomizationStudio() {
       product,
       state: stageDesign,
       price,
-      svgEl: svgRef.current,
+      canvasEl: canvasRef.current,
       dpiLabel: dpiReport.label,
     });
     playPressStamp();
@@ -353,7 +353,7 @@ export function CustomizationStudio() {
   };
 
   const handleAddToBag = async () => {
-    const thumb = await renderSvgElementToPngDataUrl(svgRef.current, 260, 260);
+    const thumb = captureCanvasThumbnail(canvasRef.current, 260);
     const mat =
       product.materials.find((m) => m.id === design.materialId) ?? product.materials[0];
     const zoneSummary = product.zones
@@ -540,7 +540,7 @@ export function CustomizationStudio() {
           <ProductPreviewStage
             product={product}
             state={stageDesign}
-            svgRef={svgRef}
+            canvasRef={canvasRef}
             onUpdatePosition={(target, xPct, yPct) => {
               commitState(
                 (prev) =>
