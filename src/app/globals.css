@@ -85,6 +85,14 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.cf-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.cf-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 .cf-ease {
   transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }

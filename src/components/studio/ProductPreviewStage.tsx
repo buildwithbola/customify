@@ -68,7 +68,6 @@ export function ProductPreviewStage({
     };
   }, [canvasRef, product, state, warmLight, compact]);
 
-  // Drag handler for direct manipulation of text or artwork inside the safe zone
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (compact || !containerRef.current) return;
     const rect = containerRef.current.getBoundingClientRect();
@@ -80,7 +79,6 @@ export function ProductPreviewStage({
 
     if (relX < -15 || relX > 115 || relY < -15 || relY > 115) return;
 
-    // Pick whichever element is closer to pointer
     const hasArt = Boolean(state.artworkDataUrl) && state.artworkMode === "on-product";
     const hasText = Boolean(state.text.trim() || state.textLine2.trim());
     if (!hasArt && !hasText) return;
@@ -117,22 +115,22 @@ export function ProductPreviewStage({
   const handlePointerUp = () => setDragging(null);
 
   return (
-    <div className="cf-card rounded-3xl p-3 sm:p-4 flex flex-col gap-3">
+    <div className="cf-card rounded-2xl sm:rounded-3xl p-2 sm:p-4 flex flex-col gap-2 sm:gap-3">
       {!compact && (
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--cf-border)]">
-          <div className="inline-flex items-center p-1 rounded-xl bg-[var(--cf-subtle)] border border-[var(--cf-border)] text-xs font-medium">
+        <div className="flex items-center justify-between gap-1.5 pb-2 border-b border-[var(--cf-border)]">
+          <div className="inline-flex items-center p-0.5 sm:p-1 rounded-xl bg-[var(--cf-subtle)] border border-[var(--cf-border)] text-[11px] sm:text-xs font-medium">
             {(
               [
-                ["front", "Studio Photo"],
-                ["macro", "Print Zoom"],
-                ["spec", "Spec Blueprint"],
+                ["front", "Photo"],
+                ["macro", "Zoom"],
+                ["spec", "Spec"],
               ] as const
             ).map(([id, label]) => (
               <button
                 key={id}
                 type="button"
                 onClick={() => setView(id)}
-                className={`px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                className={`px-2 sm:px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
                   view === id
                     ? "bg-[var(--cf-surface)] text-[var(--cf-ink)] shadow-2xs font-semibold"
                     : "text-[var(--cf-muted)] hover:text-[var(--cf-ink)]"
@@ -143,12 +141,13 @@ export function ProductPreviewStage({
             ))}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 sm:gap-1.5">
             <button
               type="button"
               onClick={() => setShowSafeZone((v) => !v)}
+              aria-label="Toggle print zone guide"
               title="Toggle print zone guide"
-              className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+              className={`h-8 px-2 sm:px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                 showSafeZone
                   ? "border-[var(--cf-cobalt)] bg-[var(--cf-cobalt-soft)] text-[var(--cf-cobalt)]"
                   : "border-[var(--cf-border)] bg-[var(--cf-surface)] text-[var(--cf-muted)]"
@@ -161,8 +160,9 @@ export function ProductPreviewStage({
             <button
               type="button"
               onClick={() => setWarmLight((v) => !v)}
-              title="Toggle studio lighting temperature"
-              className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+              aria-label="Toggle studio lighting"
+              title="Toggle studio lighting"
+              className={`h-8 px-2 sm:px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                 warmLight
                   ? "border-[var(--cf-amber)] bg-[var(--cf-amber-soft)] text-[var(--cf-ink)]"
                   : "border-[var(--cf-border)] bg-[var(--cf-surface)] text-[var(--cf-muted)]"
@@ -175,6 +175,7 @@ export function ProductPreviewStage({
             <button
               type="button"
               onClick={() => setZoomed((v) => !v)}
+              aria-label="Toggle preview zoom"
               title="Toggle zoom"
               className="h-8 w-8 rounded-lg border border-[var(--cf-border)] bg-[var(--cf-surface)] text-[var(--cf-muted)] hover:text-[var(--cf-ink)] inline-flex items-center justify-center cursor-pointer"
             >
@@ -184,66 +185,66 @@ export function ProductPreviewStage({
         </div>
       )}
 
-      {/* Real-Photo Print-on-Demand Canvas Stage */}
-      <div
-        ref={containerRef}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerLeave={handlePointerUp}
-        className={`relative w-full aspect-square max-h-[540px] rounded-2xl overflow-hidden border border-[var(--cf-border)] bg-[#E8EAEE] select-none touch-none ${
-          !compact ? "cursor-grab active:cursor-grabbing" : ""
-        }`}
-      >
-        {/* Immediate base studio photo fallback so switching products never shows an empty canvas */}
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={product.studioImage}
-          alt={product.name}
-          className={`absolute inset-0 w-full h-full object-cover pointer-events-none transition-transform duration-300 cf-ease ${
-            zoomed || view === "macro" ? "scale-[1.28]" : "scale-100"
+      {/* Centered Square Studio Stage — Compact 228px on Mobile so Controls stay visible simultaneously */}
+      <div className="w-full rounded-xl sm:rounded-2xl overflow-hidden border border-[var(--cf-border)] bg-[#E8EAEE] flex items-center justify-center">
+        <div
+          ref={containerRef}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerLeave={handlePointerUp}
+          className={`relative w-[228px] h-[228px] sm:w-[320px] sm:h-[320px] lg:w-full lg:h-auto lg:aspect-square lg:max-h-[520px] select-none touch-none ${
+            !compact ? "cursor-grab active:cursor-grabbing" : ""
           }`}
-        />
-        <canvas
-          ref={canvasRef}
-          aria-label={`Live photorealistic Print-on-Demand preview of ${product.name}`}
-          className={`relative w-full h-full object-cover transition-all duration-300 cf-ease ${
-            canvasReady ? "opacity-100" : "opacity-0"
-          } ${zoomed || view === "macro" ? "scale-[1.28]" : "scale-100"}`}
-        />
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={product.studioImage}
+            alt={product.name}
+            className={`absolute inset-0 w-full h-full object-cover pointer-events-none transition-transform duration-300 cf-ease ${
+              zoomed || view === "macro" ? "scale-[1.28]" : "scale-100"
+            }`}
+          />
+          <canvas
+            ref={canvasRef}
+            aria-label={`Live photorealistic Print-on-Demand preview of ${product.name}`}
+            className={`relative w-full h-full object-cover transition-all duration-300 cf-ease ${
+              canvasReady ? "opacity-100" : "opacity-0"
+            } ${zoomed || view === "macro" ? "scale-[1.28]" : "scale-100"}`}
+          />
 
-        {/* Overlay Safe Print Zone & Blueprint Dimensions */}
-        {(showSafeZone || view === "spec") && (
-          <div
-            className="absolute pointer-events-none rounded-lg border border-dashed transition-opacity"
-            style={{
-              left: `${product.safeZoneBox.xPct}%`,
-              top: `${product.safeZoneBox.yPct}%`,
-              width: `${product.safeZoneBox.wPct}%`,
-              height: `${product.safeZoneBox.hPct}%`,
-              borderColor: view === "spec" ? "#F59E0B" : "#2563EB",
-              backgroundColor:
-                view === "spec" ? "rgba(37, 99, 235, 0.08)" : "transparent",
-            }}
-          >
-            {view === "spec" && (
-              <span className="absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap px-2 py-0.5 rounded bg-[#111827] text-white text-[10px] font-mono">
-                {product.printZoneMm.width}mm × {product.printZoneMm.height}mm
-              </span>
-            )}
-            {dragging && (
-              <>
-                <span className="absolute inset-y-0 left-1/2 w-px bg-[var(--cf-amber)]/80" />
-                <span className="absolute inset-x-0 top-1/2 h-px bg-[var(--cf-amber)]/80" />
-              </>
-            )}
-          </div>
-        )}
+          {(showSafeZone || view === "spec") && (
+            <div
+              className="absolute pointer-events-none rounded-lg border border-dashed transition-opacity"
+              style={{
+                left: `${product.safeZoneBox.xPct}%`,
+                top: `${product.safeZoneBox.yPct}%`,
+                width: `${product.safeZoneBox.wPct}%`,
+                height: `${product.safeZoneBox.hPct}%`,
+                borderColor: view === "spec" ? "#F59E0B" : "#2563EB",
+                backgroundColor:
+                  view === "spec" ? "rgba(37, 99, 235, 0.08)" : "transparent",
+              }}
+            >
+              {view === "spec" && (
+                <span className="absolute -top-5 left-1/2 -translate-x-1/2 whitespace-nowrap px-2 py-0.5 rounded bg-[#111827] text-white text-[10px] font-mono">
+                  {product.printZoneMm.width}×{product.printZoneMm.height}mm
+                </span>
+              )}
+              {dragging && (
+                <>
+                  <span className="absolute inset-y-0 left-1/2 w-px bg-[var(--cf-amber)]/80" />
+                  <span className="absolute inset-x-0 top-1/2 h-px bg-[var(--cf-amber)]/80" />
+                </>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* Clean Footer Spec Strip (No Overlays Covering Product Photo) */}
+      {/* Desktop-only quiet spec footer (hidden on small mobile to preserve vertical viewport for controls) */}
       {!compact && (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[var(--cf-muted)] px-1">
+        <div className="hidden sm:flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[var(--cf-muted)] px-1">
           <span className="inline-flex items-center gap-1.5">
             <Move className="w-3.5 h-3.5 text-[var(--cf-cobalt)]" />
             <span>Drag text or artwork inside print zone</span>
